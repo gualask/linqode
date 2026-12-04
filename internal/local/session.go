@@ -16,9 +16,9 @@
 package local
 
 import (
-	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"sync"
@@ -119,27 +119,51 @@ func (s *Session) Exec(ctx context.Context, command string) (remote.ExecOutput, 
 	defer leave()
 
 	cmd := s.command(command)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-
-	if err := start(ctx, cmd); err != nil {
+	// Own the read ends so Wait can report the exit independently of when
+	// descendants close their inherited stdout and stderr.
+	stdout, stdoutWriter, err := os.Pipe()
+	if err != nil {
 		return remote.ExecOutput{}, err
 	}
-	err = wait(ctx, cmd)
+	defer stdout.Close()
+	stderr, stderrWriter, err := os.Pipe()
+	if err != nil {
+		stdoutWriter.Close()
+		return remote.ExecOutput{}, err
+	}
+	defer stderr.Close()
+	cmd.Stdout, cmd.Stderr = stdoutWriter, stderrWriter
+	err = start(ctx, cmd)
+	stdoutWriter.Close()
+	stderrWriter.Close()
+	if err != nil {
+		return remote.ExecOutput{}, err
+	}
+
+	var out remote.ExecOutput
+	var stdoutErr, stderrErr error
+	var readers sync.WaitGroup
+	readers.Go(func() { out.Stdout, stdoutErr = io.ReadAll(stdout) })
+	readers.Go(func() { out.Stderr, stderrErr = io.ReadAll(stderr) })
+	drained := make(chan struct{})
+	go func() {
+		readers.Wait()
+		close(drained)
+	}()
+	err = wait(ctx, cmd, drained, stdout, stderr)
 	if ctx.Err() != nil {
 		return remote.ExecOutput{}, ctx.Err()
 	}
 
-	out := remote.ExecOutput{Stdout: stdout.Bytes(), Stderr: stderr.Bytes(), ExitCode: -1}
+	for _, readErr := range []error{stdoutErr, stderrErr} {
+		if readErr != nil && !errors.Is(readErr, os.ErrClosed) {
+			return out, readErr
+		}
+	}
+	out.ExitCode = -1
 	var exitErr *exec.ExitError
 	switch {
 	case err == nil:
-		out.ExitCode = 0
-	case errors.Is(err, exec.ErrWaitDelay):
-		// The command succeeded and something it left behind is still
-		// holding the output pipe. The output is whole — the command wrote
-		// it before exiting — so this is an exit code of zero, and the
-		// holder has already been dealt with by wait.
 		out.ExitCode = 0
 	case errors.As(err, &exitErr):
 		// ExitCode is -1 for a command killed by a signal, which is the

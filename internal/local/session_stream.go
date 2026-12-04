@@ -112,8 +112,7 @@ func sendEvent(ctx context.Context, events chan<- remote.ExecEvent, event remote
 // before Wait rather than after it, because os/exec closes the pipes there
 // and a read still in flight would lose the last of the output.
 //
-// That order is also why cmd.WaitDelay does nothing here: it bounds Wait,
-// and Wait is not reached while a reader is blocked. A descendant that left
+// A descendant that left
 // the process group — `setsid daemon &` — is out of terminate's reach and
 // keeps the pipes open, so on cancel the parent's read ends are closed once
 // the grace runs out: what cannot be killed is stopped being listened to.

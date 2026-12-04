@@ -181,3 +181,30 @@ func TestJumpHostsAreRefusedNotBypassed(t *testing.T) {
 		t.Errorf("explicit none refused: %v", err)
 	}
 }
+
+func TestUserConfigReadErrors(t *testing.T) {
+	home := t.TempDir()
+	if _, err := userConfigLookup(home); err != nil {
+		t.Fatalf("absent config: %v", err)
+	}
+	path := filepath.Join(home, ".ssh", "config")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// A directory at the config path reliably fails to read, even as root.
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := userConfigLookup(home); err == nil {
+		t.Error("unreadable config silently ignored")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(sampleSSHConfig+"Match\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := userConfigLookup(home); err == nil || !strings.Contains(err.Error(), path) {
+		t.Errorf("malformed config: got %v, want error naming %s", err, path)
+	}
+}

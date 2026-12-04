@@ -100,17 +100,21 @@ func configuredSigners(signers func() ([]ssh.Signer, error), files []string) fun
 	}
 }
 
-// identityPublicKey is the public half of an identity file without asking
-// for a passphrase: from the .pub beside it, else from the file itself,
-// where an OpenSSH-format key keeps it unencrypted. Nil when neither says.
+// identityPublicKey accepts a public IdentityFile directly. For a private
+// identity, use its companion public key or recover it from the private file.
 func identityPublicKey(path string) ssh.PublicKey {
-	if raw, err := os.ReadFile(path + ".pub"); err == nil {
+	raw, readErr := os.ReadFile(path)
+	if readErr == nil {
 		if key, _, _, _, err := ssh.ParseAuthorizedKey(raw); err == nil {
 			return key
 		}
 	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
+	if companion, err := os.ReadFile(path + ".pub"); err == nil {
+		if key, _, _, _, err := ssh.ParseAuthorizedKey(companion); err == nil {
+			return key
+		}
+	}
+	if readErr != nil {
 		return nil
 	}
 	signer, err := ssh.ParsePrivateKey(raw)

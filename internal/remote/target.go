@@ -105,7 +105,11 @@ type lookup func(alias, key string) []string
 // defaults (local user name, port 22, ~/.ssh/id_* identities).
 func Resolve(spec string) (Target, error) {
 	home, _ := os.UserHomeDir()
-	return resolveWith(spec, userConfigLookup(home), home)
+	cfg, err := userConfigLookup(home)
+	if err != nil {
+		return Target{}, err
+	}
+	return resolveWith(spec, cfg, home)
 }
 
 func resolveWith(spec string, cfg lookup, home string) (Target, error) {
@@ -166,23 +170,25 @@ func resolveWith(spec string, cfg lookup, home string) (Target, error) {
 	return t, nil
 }
 
-// userConfigLookup reads ~/.ssh/config once; a missing or unparsable file
-// resolves every key to unset.
-func userConfigLookup(home string) lookup {
+// A missing config uses the defaults. An existing config must be readable.
+func userConfigLookup(home string) (lookup, error) {
 	none := func(string, string) []string { return nil }
 	if home == "" {
-		return none
+		return none, nil
 	}
 	f, err := os.Open(filepath.Join(home, ".ssh", "config"))
+	if errors.Is(err, os.ErrNotExist) {
+		return none, nil
+	}
 	if err != nil {
-		return none
+		return nil, err
 	}
 	defer f.Close()
 	cfg, err := ssh_config.Decode(f)
 	if err != nil {
-		return none
+		return nil, fmt.Errorf("cannot read %s: %w", f.Name(), err)
 	}
-	return configLookup(cfg)
+	return configLookup(cfg), nil
 }
 
 // configLookup adapts a decoded ssh_config file to the lookup interface.

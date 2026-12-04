@@ -149,21 +149,25 @@ func TestExecStreamEmitsOutputThenTheExitCode(t *testing.T) {
 // An exited command that left something holding its output pipe — a script
 // ending in `daemon &` — must neither hang the caller nor outlive it.
 func TestAnExitedCommandDoesNotLeaveItsPipeHolderRunning(t *testing.T) {
-	command, childPID := backgroundChild(t, "sleep 30")
+	for _, code := range []int{0, 1} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			command, childPID := backgroundChild(t, "sleep 30")
 
-	start := time.Now()
-	out, err := local.New().Exec(testContext(t), "echo done; "+command)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(out.Stdout) != "done\n" || out.ExitCode != 0 {
-		t.Errorf("got %+v, want the command's own output and a zero exit", out)
-	}
-	if elapsed := time.Since(start); elapsed > guardTimeout/2 {
-		t.Errorf("waited %s for a command that had exited", elapsed)
-	}
-	if !waitGone(childPID(), 2*time.Second) {
-		t.Errorf("the background child outlived the command")
+			start := time.Now()
+			out, err := local.New().Exec(testContext(t), "echo done; "+command+"; exit "+strconv.Itoa(code))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(out.Stdout) != "done\n" || out.ExitCode != code {
+				t.Errorf("got %+v, want the command's own output and exit %d", out, code)
+			}
+			if elapsed := time.Since(start); elapsed > guardTimeout/2 {
+				t.Errorf("waited %s for a command that had exited", elapsed)
+			}
+			if !waitGone(childPID(), 2*time.Second) {
+				t.Errorf("the background child outlived the command")
+			}
+		})
 	}
 }
 

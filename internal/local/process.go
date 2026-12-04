@@ -19,7 +19,6 @@ package local
 
 import (
 	"context"
-	"errors"
 	"os"
 	"os/exec"
 	"syscall"
@@ -57,7 +56,6 @@ func (s *Session) command(command string) *exec.Cmd {
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	// A group of its own, so that terminate can reach the children too.
 	ownGroup(cmd)
-	cmd.WaitDelay = pipeGrace
 	return cmd
 }
 
@@ -75,7 +73,7 @@ func start(ctx context.Context, cmd *exec.Cmd) error {
 // wait joins the command, tearing it down if ctx is cancelled first. The
 // process is always reaped before returning: an ExitError left unread is a
 // zombie held for the life of the session.
-func wait(ctx context.Context, cmd *exec.Cmd) error {
+func wait(ctx context.Context, cmd *exec.Cmd, drained <-chan struct{}, stdout, stderr *os.File) error {
 	finished := make(chan struct{})
 	var err error
 	go func() {
@@ -88,14 +86,16 @@ func wait(ctx context.Context, cmd *exec.Cmd) error {
 	case <-ctx.Done():
 		terminate(cmd, finished)
 		<-finished
-		return err
 	}
-	// The command exited and its output pipe outlived it, which is what
-	// pipeGrace just waited out. What is holding it is still running and is
-	// no longer anybody's child, so it goes the same way a cancelled
-	// command does.
-	if errors.Is(err, exec.ErrWaitDelay) {
+	timer := time.NewTimer(pipeGrace)
+	defer timer.Stop()
+	select {
+	case <-drained:
+	case <-timer.C:
 		signalGroup(cmd, syscall.SIGKILL)
+		stdout.Close()
+		stderr.Close()
+		<-drained
 	}
 	return err
 }
